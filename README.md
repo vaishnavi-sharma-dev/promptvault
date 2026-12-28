@@ -19,10 +19,10 @@ calls the LLM, stores the question/embedding/answer, and returns the new answer.
 | --- | --- |
 | Paraphrase hit-rate (threshold 0.85) | 50% (9/18) on a curated paraphrase set |
 | Wrong hits on hard near-duplicates | 12% (60 of 500 QQP non-duplicate pairs match at 0.85) |
-| Known failure mode | Negation ("is X allowed?" vs "is X *not* allowed?") scores ~0.97–0.99 and false-hits at every threshold |
+| Negation ("is X allowed?" vs "is X *not* allowed?") | Scores ~0.97–0.99, so no threshold separates it; blocked by the [negation guard](#hit-guards) |
 | Hit vs. miss latency | ~17 ms (cache hit, no LLM call) vs. ~3.8 s (live LLM miss) |
 | Load (fresh DB, all hits) | 53 req/s at 1 client, ~74 req/s at 10–50 clients, 0 errors |
-| Tests | 16 passing, fully offline (no API key needed) |
+| Tests | 35 passing, fully offline (no API key needed) |
 
 The control set (10 unrelated questions, max similarity 0.37) has 0 false hits,
 but that only shows unrelated topics don't collide; the real safety evidence is
@@ -99,6 +99,19 @@ numbers to one tenant.
 }
 ```
 
+### `DELETE /cache/{tenant_id}`
+
+Removes every cached answer belonging to one tenant, across all of its models
+and system prompts. Use it when the content behind the answers has changed and
+waiting for the TTL is not acceptable. Counters in `/stats` are left alone.
+
+```json
+{ "deleted": 12 }
+```
+
+Like the other endpoints it has no authentication, so do not expose the service
+publicly without a gateway in front of it.
+
 > **Note:** `/stats` counters are kept in memory and **reset when the process
 > restarts**. `entries` is read from SQLite and persists.
 
@@ -121,6 +134,21 @@ stored questions, and the best match is a hit when `similarity >= THRESHOLD`.
 
 This is the standard pattern: **hard metadata boundaries + soft similarity.**
 
+### Hit guards
+
+A candidate that clears the threshold can still be refused by a word-level check
+in [`app/guards.py`](app/guards.py):
+
+- **Negation guard** (on by default) refuses a match when only one of the two
+  questions contains a negation such as "not", "never", "without" or "can't".
+- **Numeric guard** (off by default) refuses a match when the questions mention
+  different numbers.
+
+Candidates are tried from most to least similar, so a refused match does not hide
+a valid one below it. A guard can only turn a hit into a miss: the cost of being
+wrong is one extra LLM call. On a guarded miss, `similarity` can therefore be
+above `THRESHOLD`.
+
 ---
 
 ## Configuration
@@ -135,6 +163,8 @@ Copy it to `.env` for local dev.
 | `THRESHOLD` | `0.85` | Cosine threshold for a hit. See [Evaluation](#evaluation) for how this is calibrated. |
 | `TTL_SECONDS` | `86400` | Entries older than this are ignored at lookup and deleted. |
 | `MAX_ENTRIES` | `1000` | Max entries per tenant before LRU eviction. |
+| `NEGATION_GUARD` | `true` | Refuse a hit when only one of the questions is negated. |
+| `NUMERIC_GUARD` | `false` | Refuse a hit when the questions mention different numbers. |
 | `DB_PATH` | `cache.db` | SQLite file path. |
 | `LLM_CACHE_DIR` | `.llm_cache` | Disk cache of LLM responses (free eval reruns). |
 | `EMBED_CACHE_DIR` | `.embed_cache` | Disk cache of embeddings. |
@@ -162,6 +192,9 @@ curl -X POST http://127.0.0.1:8000/ask \
 
 # Inspect counters (optionally ?tenant_id=demo)
 curl http://127.0.0.1:8000/stats
+
+# Forget everything cached for one tenant
+curl -X DELETE http://127.0.0.1:8000/cache/demo
 ```
 
 ---
@@ -190,13 +223,16 @@ key; the key is only needed when an actual cache *miss* calls Gemini.
 .venv\Scripts\python -m pytest        # or: python -m pytest
 ```
 
-The suite has **16 tests** and makes **no API calls** (it injects an **offline
+The suite has **35 tests** and makes **no API calls** (it injects an **offline
 fake LLM**, so no key is needed):
 
-- `tests/test_cache.py` (6) covers the cache's core behavior — hit after miss,
+- `tests/test_guards.py` (14) checks the negation and numeric guards on their own,
+  without loading the embedding model.
+- `tests/test_cache.py` (10) covers the cache's core behavior — hit after miss,
   TTL expiry, per-tenant LRU eviction, tenant isolation, scope separation by
-  `system_prompt`, and persistence across a restart.
-- `tests/test_api.py` (10) drives the real FastAPI app with `TestClient` —
+  `system_prompt`, persistence across a restart, guarded lookups, and clearing a
+  tenant.
+- `tests/test_api.py` (11) drives the real FastAPI app with `TestClient` —
   `/ask` miss-then-hit, `/stats` shape and per-tenant counts, request validation
   (422s), the **502** returned when the LLM backend fails, and a regression test
   that an expired entry triggers a fresh LLM call.
@@ -254,8 +290,8 @@ Before/after on the same machine, each run against a fresh database
 | 50 | 6.1 | 74.3 | 18293 ms | 780 ms |
 
 Source files: `results/loadtest_before_c{1,10,50}.md` and
-`results/loadtest_after_c{1,10,50}.md`. "Before" is commit `b7041e2` (no WAL, no
-torch pin); "after" is the current code.
+`results/loadtest_after_c{1,10,50}.md`. "Before" is a build without WAL and
+without the torch pin; "after" has both. The runs predate the hit guards.
 
 The gap is this large partly because the dev machine stores the DB on a
 OneDrive-synced path, where the pre-WAL per-hit `fsync` is especially expensive —
@@ -420,34 +456,51 @@ is exactly why the QQP FP rate is a pessimistic upper bound.)
 | named-entity | visa to **Iran** vs **Iraq** | 0.7490 | ok / ok / ok |
 | named-entity | CEO of **Google** vs **Apple** | 0.7382 | ok / ok / ok |
 
-(✗ = a false hit at that threshold; `ok` = correctly misses.)
+(✗ = a false hit at that threshold on similarity alone, before any guard; `ok` =
+correctly misses.)
 
 **What this tells us:**
 
 - **Negation is the worst case.** "Is X allowed?" vs "is X *not* allowed?" scores
   0.97–0.99 and false-hits at **every** threshold, including 0.95. Raising the
   threshold does not fix it — the embedding model simply does not encode negation
-  strongly. This is a genuine, documented limitation of pure similarity caching.
+  strongly. The negation guard exists for this case.
 - **Number swaps** false-hit at 0.85–0.90 but are the one class a cheap guard can
   catch (see below).
 - **Named-entity swaps already miss** — the model separates Australia/Austria,
   Iran/Iraq and Google/Apple to 0.71–0.75, safely under all thresholds.
 
-**Optional numeric-token guard (measured, not shipped).** The script also
-evaluates a guard that refuses a hit unless the numeric tokens in both questions
-match. It removes both number-swap adversarials, but on QQP it is **net
-negative**: at 0.85 it removes only 4 of 60 false positives while dropping recall
-59.2% → 56.6% — i.e. to block **4** wrong matches it also blocks **~13** correct
-ones (≈13 of 500 true duplicates). Because it trades away more good hits than bad
-and adds complexity to the hit path, it is kept as a **documented eval finding,
-not wired into the live cache.**
+**Negation guard (on by default).** `eval/negation_guard.py` compares hits with and
+without the guard (→ [`results/negation_guard.csv`](results/negation_guard.csv)):
+
+```bash
+python -m eval.negation_guard
+```
+
+| Threshold | Wrong QQP hits | Correct QQP hits | Adversarial false hits |
+| --- | --- | --- | --- |
+| 0.85 | 60 → 59 | 296 → 292 | 4 → 2 |
+| 0.90 | 28 → 28 | 211 → 210 | 3 → 1 |
+| 0.95 | 8 → 8 | 92 → 91 | 2 → 0 |
+
+It blocks both negation adversarials at every threshold (the remaining false hits
+are number swaps). On QQP it does **not** pay for itself: at 0.85 it removes 1
+wrong hit and loses 4 correct ones. It is on by default anyway because serving the
+opposite answer to a yes/no question is worse than an occasional extra LLM call.
+Set `NEGATION_GUARD=false` if hit rate matters more for your traffic.
+
+**Numeric guard (off by default).** Requiring the numbers to match removes both
+number-swap adversarials, but on QQP it is **net negative**: at 0.85 it removes
+only 4 of 60 false positives while dropping recall 59.2% → 56.6%, about 13 of 500
+true duplicates. It is worth enabling with `NUMERIC_GUARD=true` where numbers
+carry the meaning, such as pricing tiers, limits or refund windows.
 
 **Final threshold decision.** `THRESHOLD` is locked at **0.85**. The realistic
 paraphrase workload showed **zero** false hits with a wide separation gap there,
 and QQP's 12% FP rate is a pessimistic upper bound measured on deliberately hard
 near-duplicates. 0.85 maximizes real hit-rate while staying safe on representative
-traffic; the residual negation risk is inherent to embedding similarity at **any**
-threshold and is documented rather than papered over with a higher cutoff.
+traffic. Negation cannot be separated by similarity at **any** threshold, so it is
+handled by the guard rather than by a higher cutoff.
 
 > **Latency caveat (eval script only).** The ~3.8 s miss latency is only
 > realistic on a *cold* run that actually calls Gemini. The **eval scripts** wrap
@@ -495,8 +548,8 @@ paraphrase workload and the QQP dataset (which has noisy labels).
 
 **Semantic false positives.** Because matching is pure embedding similarity, the
 cache can wrongly reuse an answer for a question that is worded almost identically
-but means something different. The sharpest case is **negation** ("is X allowed?"
-vs "is X *not* allowed?"), which scores ~0.97–0.99 and false-hits at every usable
-threshold — raising `THRESHOLD` does not fix it. Number swaps ("30 days" vs "60
-days") are catchable by a numeric-token guard (measured in `eval/false_positives.py`
-but not shipped). See [Evaluation → False positives](#false-positives-where-the-cache-is-wrong).
+but means something different. The negation guard catches explicit negation words
+in English only: "allowed" vs "forbidden", or a negation in another language,
+still gets through. Number swaps ("30 days" vs "60 days") hit unless
+`NUMERIC_GUARD` is enabled, and swapped names in long questions are not caught.
+See [Evaluation → False positives](#false-positives-where-the-cache-is-wrong).
