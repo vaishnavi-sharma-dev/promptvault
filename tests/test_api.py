@@ -197,3 +197,20 @@ def test_ttl_expiry_calls_llm_again(make_client):
         second = client.post("/ask", json=_ask_payload())
         assert second.json()["cache_hit"] is False  # expired -> miss
         assert llm.calls == 2  # the backend was called again
+
+
+def test_delete_cache_clears_one_tenant(make_client):
+    """DELETE /cache/{tenant_id} removes that tenant's entries only."""
+    client, llm = make_client()
+    with client:
+        client.post("/ask", json=_ask_payload(tenant_id="A"))
+        client.post("/ask", json=_ask_payload(tenant_id="B"))
+        resp = client.delete("/cache/A")
+        again_a = client.post("/ask", json=_ask_payload(tenant_id="A")).json()
+        again_b = client.post("/ask", json=_ask_payload(tenant_id="B")).json()
+
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": 1}
+    assert again_a["cache_hit"] is False
+    assert again_b["cache_hit"] is True
+    assert llm.calls == 3

@@ -246,3 +246,18 @@ def test_numeric_guard_is_opt_in(make_cache):
     guarded, *_ = make_cache(name="on.db", numeric_guard=True)
     _ask(guarded, first)
     assert _ask(guarded, second).cache_hit is False
+
+
+def test_clear_tenant_removes_all_scopes_of_that_tenant_only(make_cache):
+    """Clearing covers every scope of one tenant, in memory and in SQLite."""
+    cache, db, _llm, _cfg = make_cache()
+    question = "How do I reset my password?"
+    _ask(cache, question, tenant="A")
+    _ask(cache, question, tenant="A", system_prompt="Be brief.")
+    _ask(cache, question, tenant="B")
+
+    assert cache.clear_tenant("A") == 2
+    assert db.count() == 1
+    assert _ask(cache, question, tenant="B").cache_hit is True
+    assert _ask(cache, question, tenant="A").cache_hit is False
+    assert cache.clear_tenant("unknown") == 0

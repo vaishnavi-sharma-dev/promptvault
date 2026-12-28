@@ -1,4 +1,4 @@
-"""FastAPI entrypoint: POST /ask and GET /stats.
+"""FastAPI entrypoint: POST /ask, GET /stats and DELETE /cache/{tenant_id}.
 
 Startup wires the four collaborators together - the embedder (model loaded
 once), the SQLite database, the LLM backend (Gemini, called directly), and the
@@ -50,6 +50,10 @@ class StatsResponse(BaseModel):
     hit_rate: float
     entries: int
     llm_calls_saved: int
+
+
+class ClearResponse(BaseModel):
+    deleted: int
 
 
 # Holds the live SemanticCache between startup and shutdown.
@@ -119,6 +123,12 @@ def ask(req: AskRequest) -> AskResponse:
 def stats(tenant_id: str | None = Query(default=None)) -> StatsResponse:
     cache = state["cache"]
     return StatsResponse(**cache.stats(tenant_id))
+
+
+@app.delete("/cache/{tenant_id}", response_model=ClearResponse)
+def clear_cache(tenant_id: str) -> ClearResponse:
+    """Drop one tenant's cached answers, e.g. after its source content changed."""
+    return ClearResponse(deleted=state["cache"].clear_tenant(tenant_id))
 
 
 @app.get("/health")

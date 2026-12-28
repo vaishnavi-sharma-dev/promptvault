@@ -293,6 +293,16 @@ class SemanticCache:
                     oldest = (key, i)
         return oldest
 
+    def clear_tenant(self, tenant_id: str) -> int:
+        """Delete every entry a tenant owns; return how many were removed."""
+        with self._lock:
+            keys = [key for key in self._scopes if key[0] == tenant_id]
+            ids = [entry_id for key in keys for entry_id in self._scopes[key].ids]
+            self._db.delete(ids)
+            for key in keys:
+                del self._scopes[key]
+            return len(ids)
+
     # -- stats -------------------------------------------------------------
 
     def _record(self, tenant_id: str, *, hit: bool) -> None:
