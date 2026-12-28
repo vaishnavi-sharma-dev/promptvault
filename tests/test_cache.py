@@ -201,3 +201,48 @@ def test_entry_survives_restart(make_cache):
     assert revived.cache_hit is True  # rebuilt from persisted SQLite
     assert revived.answer == first.answer
     assert second_llm.calls == 0  # served from cache, LLM never touched
+
+
+def test_negated_question_does_not_reuse_answer(make_cache):
+    """The negated form scores above the threshold but must still miss."""
+    cache, _db, llm, cfg = make_cache(negation_guard=True)
+    plain = "Is smoking allowed in the hotel rooms?"
+    negated = "Is smoking not allowed in the hotel rooms?"
+
+    first = _ask(cache, plain)
+    second = _ask(cache, negated)
+    assert second.similarity >= cfg.threshold  # the guard, not the score, blocked it
+    assert second.cache_hit is False
+    assert llm.calls == 2
+
+    # Both forms are now stored, and each one finds its own answer.
+    assert _ask(cache, plain).answer == first.answer
+    assert _ask(cache, negated).answer == second.answer
+    assert llm.calls == 2
+
+
+def test_guard_falls_back_to_next_best_entry(make_cache):
+    """A vetoed top match must not hide a lower-scoring valid one."""
+    cache, _db, llm, _cfg = make_cache(negation_guard=True, threshold=0.5)
+    _ask(cache, "Is smoking not allowed in the hotel rooms?")
+    valid = _ask(cache, "Can guests smoke in the hotel rooms?")
+    assert valid.cache_hit is False
+
+    result = _ask(cache, "Is smoking allowed in the hotel rooms?")
+    assert result.cache_hit is True
+    assert result.answer == valid.answer
+    assert llm.calls == 2
+
+
+def test_numeric_guard_is_opt_in(make_cache):
+    """Number swaps hit by default and miss once the guard is enabled."""
+    first = "Can I get a refund within 30 days of purchase?"
+    second = "Can I get a refund within 60 days of purchase?"
+
+    default, *_ = make_cache(name="off.db", numeric_guard=False)
+    _ask(default, first)
+    assert _ask(default, second).cache_hit is True
+
+    guarded, *_ = make_cache(name="on.db", numeric_guard=True)
+    _ask(guarded, first)
+    assert _ask(guarded, second).cache_hit is False

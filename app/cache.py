@@ -10,6 +10,9 @@ product against every stored (unit-length) vector, and if the best score is at
 least ``threshold`` we return that cached answer. Because vectors are
 normalized, the dot product is the cosine similarity.
 
+Candidates above the threshold are tried best first, and ``app.guards`` may veto
+one whose wording contradicts the question (for example, only one is negated).
+
 On a miss we call the LLM, persist the new entry, and append its vector to the
 in-memory matrix so the next similar question hits.
 
@@ -42,6 +45,7 @@ import numpy as np
 from app.config import Config, config
 from app.db import Database
 from app.embed import Embedder
+from app.guards import blocks_hit
 from app.llm import LLM
 
 ScopeKey = tuple[str, str, str]  # (tenant_id, model, prompt_hash)
@@ -176,9 +180,9 @@ class SemanticCache:
             now = time.time()
             self._purge_expired(key, now)
             scope = self._scopes.get(key)
-            best_idx, best_score = self._best_match(scope, qvec)
+            best_idx, best_score = self._best_match(scope, question, qvec)
 
-            if scope is not None and best_score >= self._cfg.threshold:
+            if scope is not None and best_idx >= 0:
                 scope.last_accessed[best_idx] = now
                 scope.hit_count[best_idx] += 1
                 self._db.touch(
@@ -224,15 +228,23 @@ class SemanticCache:
 
         return AskResult(answer=answer, cache_hit=False, similarity=best_score)
 
-    @staticmethod
-    def _best_match(scope: _Scope | None, qvec: np.ndarray) -> tuple[int, float]:
-        """Index and cosine score of the closest stored vector (or (-1, 0))."""
+    def _best_match(
+        self, scope: _Scope | None, question: str, qvec: np.ndarray
+    ) -> tuple[int, float]:
+        """Index and score of the best reusable entry.
+
+        When nothing is reusable the index is -1 and the score is the closest
+        one seen (0.0 for an empty scope), so a miss can still report it.
+        """
         if scope is None or scope.matrix is None or len(scope) == 0:
             return -1, 0.0
         # Vectors are unit length, so the dot product is the cosine similarity.
         scores = scope.matrix @ qvec.astype(np.float32)
-        best_idx = int(np.argmax(scores))
-        return best_idx, float(scores[best_idx])
+        candidates = np.flatnonzero(scores >= self._cfg.threshold)
+        for idx in candidates[np.argsort(-scores[candidates])]:
+            if not blocks_hit(question, scope.questions[idx], self._cfg):
+                return int(idx), float(scores[idx])
+        return -1, float(scores.max())
 
     # -- production guards (caller must hold self._lock) -------------------
 
