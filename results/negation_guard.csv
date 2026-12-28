@@ -1,0 +1,4 @@
+threshold,wrong_hits,wrong_hits_guarded,correct_hits,correct_hits_guarded,adversarial_hits,adversarial_hits_guarded
+0.85,60,59,296,292,4,2
+0.9,28,28,211,210,3,1
+0.95,8,8,92,91,2,0
