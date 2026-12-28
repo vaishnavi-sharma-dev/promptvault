@@ -28,6 +28,13 @@ def _get_int(name: str, default: int) -> int:
     return int(raw) if raw is not None and raw != "" else default
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Config:
     # LLM (used on a cache miss)
@@ -48,6 +55,10 @@ class Config:
     embed_model_name: str = "all-MiniLM-L6-v2"
     embed_dim: int = 384
 
+    # Lexical checks that can veto a hit (see app/guards.py)
+    negation_guard: bool = True
+    numeric_guard: bool = False
+
 
 def load_config() -> Config:
     return Config(
@@ -59,6 +70,8 @@ def load_config() -> Config:
         db_path=os.getenv("DB_PATH", "cache.db"),
         llm_cache_dir=os.getenv("LLM_CACHE_DIR", ".llm_cache"),
         embed_cache_dir=os.getenv("EMBED_CACHE_DIR", ".embed_cache"),
+        negation_guard=_get_bool("NEGATION_GUARD", True),
+        numeric_guard=_get_bool("NUMERIC_GUARD", False),
     )
 
 

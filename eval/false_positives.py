@@ -31,7 +31,6 @@ Run from the repo root:
 from __future__ import annotations
 
 import csv
-import re
 import sys
 from pathlib import Path
 
@@ -44,6 +43,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from app.config import config  # noqa: E402
 from app.embed import Embedder  # noqa: E402
+from app.guards import numeric_mismatch  # noqa: E402
 from eval.qqp_sweep import N_PER_CLASS, SEED, compute_sims, load_pairs  # noqa: E402
 
 # Thresholds the plan asks us to report FP counts at.
@@ -100,24 +100,6 @@ ADVERSARIAL_CASES: list[dict[str, str]] = [
         "b": "Who is the current CEO of Apple?",
     },
 ]
-
-_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
-
-
-def numeric_tokens(text: str) -> frozenset[str]:
-    """Numeric tokens in a question (e.g. {'30'}). Empty set when there are none."""
-    return frozenset(_NUM_RE.findall(text))
-
-
-def numeric_mismatch(a: str, b: str) -> bool:
-    """True when the two questions carry a DIFFERENT set of numbers.
-
-    This is the predicate the optional numeric-token guard blocks on: a hit is
-    refused when the numbers disagree (e.g. "30 days" vs "60 days"). Two
-    questions with no numbers at all never mismatch, so the guard is a no-op for
-    negation / named-entity cases -- which is exactly its (honest) limitation.
-    """
-    return numeric_tokens(a) != numeric_tokens(b)
 
 
 def harvest_qqp() -> dict:
