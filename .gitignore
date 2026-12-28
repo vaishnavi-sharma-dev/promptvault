@@ -1,0 +1,39 @@
+# Secrets / env
+.env
+
+# Personal planning doc (intent only; not for publication)
+PLAN.md
+
+# Databases (incl. SQLite WAL sidecar files)
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Disk caches (LLM responses, embeddings, HF datasets)
+.llm_cache/
+.embed_cache/
+.hf_cache/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Model downloads (kept out of git; baked into Docker image instead)
+models/
